@@ -1,23 +1,23 @@
 ## NyashkLimit 1.1.0
 
-- Новий дизайн у стилі нового NyashkEQ: пласкі темні панелі замість рожевого скла, шрифт Inter, тонкі кільцеві крутилки, акуратні кнопки. Тепер усі плагіни Nyashk виглядають як одна родина.
-- Дисплей спокійніший: вихід сіро-блакитний, зрізане лімітером червоним, гучність бурштиновим.
-- Звук і всі функції без змін.
+- New design in the style of the new NyashkEQ: flat dark panels instead of pink glass, the Inter font, thin ring knobs, neat buttons. All Nyashk plugins now look like one family.
+- A calmer display: the output in grey-blue, what the limiter cuts in red, loudness in amber.
+- Sound and all features unchanged.
 
 ## NyashkLimit 1.0.4
 
-- Більше жодних випадкових тріщань через інші копії плагіна: в аудіопотоці бралося глобальне блокування (лишилося від демо-режиму для скріншотів), спільне для всіх копій. Коли Bitwig обробляв кілька доріжок паралельно, один аудіопотік міг чекати на інший і не встигати. Тепер перевірка без блокувань. Також аудіопотік більше не чекає на інтерфейс, коли той зберігає налаштування.
+- No more random crackles caused by other copies of the plugin: the audio thread took a global lock (left over from the screenshot demo mode) shared by all copies. When Bitwig processed several tracks in parallel, one audio thread could wait for another and miss its deadline. The check is now lock-free. The audio thread also no longer waits for the GUI while it saves settings.
 
 ## NyashkLimit 1.0.3
 
-- Кілька копій плагіна в одному проєкті тепер відкриваються миттєво: раніше друге вікно відкривалося до 1,5 с, а закриття будь-якого вікна блокувало DAW до 1 с (вікно чекало, поки закриються всі вікна наших плагінів у процесі, а не лише своє). Через це в Bitwig перше вікно могло на секунду зникати.
+- Several copies of the plugin in one project now open instantly: before, the second window took up to 1.5 s to open, and closing any window blocked the DAW for up to 1 s (a window waited for every window of our plugins in the process to close, not just its own). Because of this the first window in Bitwig could disappear for a second.
 
 ## NyashkLimit 1.0.2
 
-- Верх більше не приглушується: з оверсемплінгом (2x–32x) або True Peak на 44.1 кГц було ≈ −6 дБ на 20 кГц і −0.7 дБ на 18 кГц. Тепер рівно до 20 кГц на всіх режимах.
-- True Peak точніший: детектор читає і найвищі частоти, міжсемпловий пік враховується для обох сусідніх семплів, на 176–192 кГц 8x замість 4x.
-- Фільтри оверсемплінгу векторизовані: з довшими (кращими) фільтрами все одно швидше ніж було (4x: 22x реального часу замість 21x, 32x: 6x замість 5x на одне ядро).
-- Захист від NaN / inf у вході і сайдчейні. Затримка трохи більша (на 1–2 мс), вона повідомляється хосту.
+- The top end is no longer dulled: with oversampling (2x–32x) or True Peak at 44.1 kHz it was ≈ −6 dB at 20 kHz and −0.7 dB at 18 kHz. Now flat up to 20 kHz in every mode.
+- More accurate True Peak: the detector reads the highest frequencies too, the inter-sample peak counts for both neighbouring samples, 8x instead of 4x at 176–192 kHz.
+- Vectorised oversampling filters: even with longer (better) filters it is faster than before (4x: 22x real time instead of 21x, 32x: 6x instead of 5x on one core).
+- Protection against NaN / inf in the input and the sidechain. The latency is slightly higher (by 1–2 ms) and is reported to the host.
 
 ## NyashkLimit 1.0.1
 
