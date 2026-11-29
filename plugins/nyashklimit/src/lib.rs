@@ -69,6 +69,19 @@ impl StyleParam {
             StyleParam::Safe => "long look-ahead, never crunches: acoustic",
         }
     }
+    /// The longer explanation shown when hovering the style box.
+    pub fn details(self) -> &'static str {
+        match self {
+            StyleParam::Transparent => "TRANSPARENT - the cleanest. Peaks are caught by the look-ahead stage and released fast; anything that lasts is taken over by a smooth stage whose release adapts to the material. Little distortion, little pumping. Use it when the track should sound the same, only louder. Tune: longer RELEASE = even cleaner.",
+            StyleParam::Punchy => "PUNCHY - most of the work in the smooth stage with a short attack (0.6 x) and release (0.45 x): the level dips briefly after a hit and comes right back, so drums keep their bounce. Use it on beats / rap / pop that should move. Tune: ATTACK sets how fast it grabs, RELEASE how fast it lets go.",
+            StyleParam::Dynamic => "DYNAMIC - first lifts the hits by up to 2 dB (a transient shaper), then limits. More snap and attack than the source, at the cost of a little loudness. Use it on drums / beats that feel flat. Tune: shorter LOOKAHEAD = sharper.",
+            StyleParam::Allround => "ALLROUND - the middle of everything: half look-ahead stage, half smooth stage, 30 ms fast release. A safe first choice for any material. Tune: RELEASE for more or less pumping.",
+            StyleParam::Aggressive => "AGGRESSIVE - half the look-ahead and the last 2 dB of the short peaks go into a soft clipper: the loudest, with audible crunch on hits when pushed hard (sustained notes are never clipped). Use it for loud trap / EDM masters. Tune: shorter LOOKAHEAD = harder.",
+            StyleParam::Modern => "MODERN - the default: loud and clean. Fast look-ahead stage for the hits, a smooth stage that takes over anything that lasts, release adapting to the material (short after a lone peak, longer on dense parts). Tune: LOOKAHEAD 1-3 ms, RELEASE 60-200 ms.",
+            StyleParam::Bus => "BUS - all the work in the smooth stage with a doubled attack and a long release: thick, glue-like, a little slow. For drum groups, a bass or vocal bus, single tracks - not the final master. Tune: ATTACK for how much of the hit gets through.",
+            StyleParam::Safe => "SAFE - three times the look-ahead and the smoothest gain changes, long release: never crunches, never pumps fast, a little less loud. For acoustic music, vocals, classical, podcasts. Tune: LOOKAHEAD up to 5 ms for the gentlest result.",
+        }
+    }
 }
 
 #[derive(Enum, PartialEq, Eq, Clone, Copy, Debug)]

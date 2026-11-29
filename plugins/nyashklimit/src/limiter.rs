@@ -66,6 +66,13 @@ struct Tuning {
     clip_db: f32,
 }
 
+/// What a style does with the knobs, for the GUI: (look-ahead x, attack x, release x, fast
+/// release ms, program-dependent release, transient lift dB, soft-clip dB)
+pub fn style_timing(s: Style) -> (f32, f32, f32, f32, bool, f32, f32) {
+    let t = tuning(s);
+    (t.look_mul, t.attack_mul, t.release_mul, t.fast_release_ms, t.adaptive, t.lift_db, t.clip_db)
+}
+
 fn tuning(s: Style) -> Tuning {
     let t = Tuning { slow_share: 0.5, attack_mul: 1.0, release_mul: 1.0, fast_release_ms: 20.0, look_mul: 1.0, boxes: 1, adaptive: false, lift_db: 0.0, clip_db: 0.0 };
     match s {
@@ -281,12 +288,18 @@ pub struct Limiter {
     slow_delay: Vec<Delay>,
     fast: Vec<Transient>,
     slow: [f32; MAX_CH],
+    /// the requirement held over one period of the lowest note (25 ms) ...
+    sus_hold: Vec<SlidingMax>,
+    /// ... and the lowest that held value has been over the last 100 ms (negated: a sliding max)
+    sus_min: Vec<SlidingMax>,
     adapt_mean: [f32; MAX_CH],
     adapt_peak: [f32; MAX_CH],
     gr_prev: [f32; MAX_CH],
     // transient lift (Dynamic)
     env_fast: f32,
     env_slow: f32,
+    /// the lift detector's input held over 12 ms (a bass note's waveform must not move the lift)
+    lift_hold: SlidingMax,
     // DC filter
     dc_x: [f32; MAX_CH],
     dc_y: [f32; MAX_CH],
@@ -298,6 +311,8 @@ pub struct Limiter {
     // latency-matched dry path (bypass / audition)
     dry: Vec<Delay>,
     dry_gain: Vec<Delay>,
+    /// the Gain as it was when the delayed samples went in (Audition divides by it)
+    gain_delay: Delay,
     bypass_x: f32,
     dither: Dither,
     safe_pk: Vec<Delay>,
@@ -334,6 +349,9 @@ impl Limiter {
             slow_delay: vec![],
             fast: vec![],
             slow: [0.0; MAX_CH],
+            lift_hold: SlidingMax::new((0.012 * fs) as usize + 8),
+            sus_hold: (0..MAX_CH).map(|_| SlidingMax::new((0.025 * fs) as usize + 8)).collect(),
+            sus_min: (0..MAX_CH).map(|_| SlidingMax::new((0.1 * fs) as usize + 8)).collect(),
             adapt_mean: [0.0; MAX_CH],
             adapt_peak: [0.0; MAX_CH],
             gr_prev: [0.0; MAX_CH],
@@ -347,6 +365,7 @@ impl Limiter {
             safe_aud: vec![],
             dry: vec![],
             dry_gain: vec![],
+            gain_delay: Delay::new(1),
             bypass_x: 0.0,
             dither: Dither::new(0x9E37_79B9_7F4A_7C15),
             safe_pk: vec![],
@@ -395,6 +414,7 @@ impl Limiter {
         self.latency = d + os_lat + SAFE_LA + tp_lat;
         self.dry = (0..MAX_CH).map(|_| Delay::new(self.latency)).collect();
         self.dry_gain = (0..MAX_CH).map(|_| Delay::new(self.latency)).collect();
+        self.gain_delay = Delay::new(self.latency);
         self.apply_window();
         self.reset_state();
     }
@@ -424,9 +444,13 @@ impl Limiter {
         }
         // the GR stream is delayed so the transient stage lines up with the delayed audio
         let gd = self.d_max - w;
-        for g in self.gr_delay.iter_mut() {
+        for (c, g) in self.gr_delay.iter_mut().enumerate() {
             if g.buf.len() != gd.max(1) {
+                // (filled with the reduction in force: a new, empty line let the next few ms of
+                // peaks through to the safety clamp when the style or look-ahead changed in play)
+                let now = self.fast.get(c).map_or(0.0, |f| f.rel);
                 *g = Delay::new(gd.max(1));
+                g.buf.iter_mut().for_each(|v| *v = now);
             }
         }
     }
@@ -462,7 +486,7 @@ impl Limiter {
         for o in self.up_det.iter_mut().chain(self.up_sc.iter_mut()).chain(self.up_aud.iter_mut()).chain(self.down.iter_mut()) {
             o.reset();
         }
-        for d in self.aud_delay.iter_mut().chain(self.gr_delay.iter_mut()).chain(self.slow_delay.iter_mut()).chain(self.safe_aud.iter_mut()).chain(self.safe_pk.iter_mut()).chain(self.dry.iter_mut()).chain(self.dry_gain.iter_mut()) {
+        for d in self.aud_delay.iter_mut().chain(self.gr_delay.iter_mut()).chain(self.slow_delay.iter_mut()).chain(self.safe_aud.iter_mut()).chain(self.safe_pk.iter_mut()).chain(self.dry.iter_mut()).chain(self.dry_gain.iter_mut()).chain(std::iter::once(&mut self.gain_delay)) {
             d.reset();
         }
         for f in self.fast.iter_mut() {
@@ -479,10 +503,12 @@ impl Limiter {
             b.set_len(SAFE_LA);
         });
         self.slow = [0.0; MAX_CH];
+        self.sus_hold.iter_mut().chain(self.sus_min.iter_mut()).for_each(|h| h.reset());
         self.adapt_mean = [0.0; MAX_CH];
         self.adapt_peak = [0.0; MAX_CH];
         self.gr_prev = [0.0; MAX_CH];
         self.env_fast = 0.0;
+        self.lift_hold.reset();
         self.env_slow = 0.0;
         self.dc_x = [0.0; MAX_CH];
         self.dc_y = [0.0; MAX_CH];
@@ -560,6 +586,9 @@ impl Limiter {
         // ---- Dynamic: lift the transients a little before they are limited
         if t.lift_db > 0.0 {
             let m = (0..nch).map(|c| xin[c].abs()).fold(0.0f32, f32::max);
+            // (held over 12 ms: the plain |x| of a bass note falls to 0 twice a period, and the
+            // lift followed that - it modulated everything above the bass, 39 dB down only)
+            let m = self.lift_hold.push(m, ((0.012 * fs) as usize).max(1));
             let a = |ms: f32| 1.0 - (-1.0 / (ms / 1000.0 * fs)).exp();
             let ef = if m > self.env_fast { a(0.5) } else { a(30.0) };
             self.env_fast += (m - self.env_fast) * ef;
@@ -574,6 +603,8 @@ impl Limiter {
 
         // ---- detection: the oversampled peak of this base sample, dB over the target
         let mut req = [0.0f32; MAX_CH];
+        // the requirement without the clipper's share (Aggressive): what lasts is limited in full
+        let mut req_full = [0.0f32; MAX_CH];
         for c in 0..nch {
             let mut buf = [0.0f32; 32];
             if p.sidechain {
@@ -582,14 +613,17 @@ impl Limiter {
                 self.up_det[c].up(xin[c], &mut buf[..l]);
             }
             let pk = buf[..l].iter().fold(0.0f32, |a, v| a.max(v.abs()));
-            req[c] = (db(pk) - target_db - t.clip_db).max(0.0);
+            req_full[c] = (db(pk) - target_db).max(0.0);
+            req[c] = (req_full[c] - t.clip_db).max(0.0);
         }
         let rmax = req[..nch].iter().cloned().fold(0.0f32, f32::max);
+        let rmax_full = req_full[..nch].iter().cloned().fold(0.0f32, f32::max);
 
         // ---- release stage (slow): attack / release envelope on the linked requirement
         let mut slow_now = [0.0f32; MAX_CH];
         for c in 0..nch {
             let r = p.link_release * rmax + (1.0 - p.link_release) * req[c];
+            let r_full = p.link_release * rmax_full + (1.0 - p.link_release) * req_full[c];
             let mut rel_ms = p.release_ms * t.release_mul;
             if t.adaptive {
                 // program-dependent: short release after isolated peaks, longer on dense material
@@ -600,7 +634,22 @@ impl Limiter {
                 rel_ms *= 0.35 + 1.3 * density;
             }
             let att_ms = (p.attack_ms * t.attack_mul).max(0.01);
-            let target = r * t.slow_share;
+            // A requirement that lasts (a loud bass note, a dense mix) goes to this smooth stage in
+            // full. The per-sample requirement follows the waveform (it is 0 at every zero crossing
+            // of a bass note): held over 25 ms it is the level of the note, and the lowest that held
+            // level has been in the last 100 ms is what is surely sustained. Before, only
+            // `slow_share` of it came here and the fast stage, releasing in 4-40 ms, re-applied the
+            // rest on every half cycle of the bass: the gain shook at 2x the bass frequency and
+            // everything above was modulated by it - sidebands only 27 dB (Modern) to 2.5 dB
+            // (Aggressive) under a 5 kHz tone over a limited 60 Hz note: a blurred, fuzzy top.
+            let hw = ((0.025 * fs) as usize).max(1);
+            // (Aggressive leaves the top 2 dB of the peaks to a soft clipper: only of transients -
+            // a sustained bass note fed to the clipper was plain distortion, IMD 5 dB under)
+            // (and its peaks are kept under the clipper's knee)
+            let r_sus = if r_full > 0.0 { r_full + t.clip_db } else { 0.0 };
+            let held = self.sus_hold[c].push(r_sus, hw);
+            let sustained = -self.sus_min[c].push(-held, ((0.1 * fs) as usize).max(1));
+            let target = (r * t.slow_share).max(sustained);
             let a = if target > self.slow[c] { 1.0 - (-1.0 / (att_ms / 1000.0 * fs)).exp() } else { 1.0 - (-1.0 / (rel_ms.max(1.0) / 1000.0 * fs)).exp() };
             self.slow[c] += (target - self.slow[c]) * a;
             slow_now[c] = self.slow[c];
@@ -689,12 +738,17 @@ impl Limiter {
         if (self.bypass_x - bx_t).abs() < 1e-4 {
             self.bypass_x = bx_t;
         }
+        // (the Gain of the samples now coming out, not the current one: turning the Gain down
+        // while auditioning divided the old, louder samples by the new, smaller Gain - up to
+        // +10 dBFS out for the length of the latency)
+        let gd = self.gain_delay.tick(g);
+        let g_out = if gd > 0.0 { gd } else { g };
         for c in 0..nch {
             let dry = self.dry[c].tick(x[c]);
             let dryg = self.dry_gain[c].tick(xin[c]);
             // Audition: what the limiter takes away, played back at the level of the source (divided
             // by the gain) so it never blasts out louder than the track itself
-            let mut v = if p.audition { (dryg - out[c]) / g } else { out[c] };
+            let mut v = if p.audition { (dryg - out[c]) / g_out } else { out[c] };
             if p.dither_bits > 0 && !p.audition {
                 v = self.dither.process(c, v, p.dither_bits, p.shaping);
             }
@@ -704,5 +758,105 @@ impl Limiter {
             self.stats.out_peak[c] = self.stats.out_peak[c].max(v.abs());
         }
         res
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f32::consts::TAU;
+
+    fn run(p: &Params, x: &[f32], fs: f32) -> Vec<f32> {
+        let mut l = Limiter::new(fs, 2);
+        l.set_params(p);
+        l.reset();
+        x.iter().map(|&v| l.process([v, v], [0.0; MAX_CH])[0]).collect()
+    }
+
+    /// Sidebands around a quiet 5 kHz tone over a loud 60 Hz note that needs ~6 dB of limiting:
+    /// the gain must not shake with the bass waveform (it did: -27 dB in Modern, -2.5 dB in
+    /// Aggressive - a blurred, fuzzy top end over any loud bass).
+    #[test]
+    fn steady_bass_does_not_modulate_the_top() {
+        let fs = 48000.0;
+        let n = (fs * 3.0) as usize;
+        let x: Vec<f32> = (0..n).map(|i| {
+            let t = i as f32 / fs;
+            0.8 * (TAU * 60.0 * t).sin() + 0.05 * (TAU * 5000.0 * t).sin()
+        }).collect();
+        for s in Style::ALL {
+            let p = Params { style: s, gain_db: 6.0, ..Params::default() };
+            let y = run(&p, &x, fs);
+            let seg = &y[(fs * 1.5) as usize..(fs * 3.0) as usize];
+            // DFT power near 5 kHz: the tone vs everything within +-1 kHz around it
+            let (mut c, mut sb) = (0.0f64, 0.0f64);
+            let m = seg.len();
+            let mut f = 4000.0f64;
+            while f <= 6000.0 {
+                let (mut re, mut im) = (0.0f64, 0.0f64);
+                for (k, &v) in seg.iter().enumerate() {
+                    let w = 0.5 - 0.5 * (std::f64::consts::TAU * k as f64 / m as f64).cos();
+                    let ph = std::f64::consts::TAU * f * k as f64 / fs as f64;
+                    re += v as f64 * w * ph.cos();
+                    im += v as f64 * w * ph.sin();
+                }
+                let pw = re * re + im * im;
+                if (f - 5000.0).abs() < 1.0 {
+                    c += pw;
+                } else if (f - 5000.0).abs() > 30.0 {
+                    sb += pw;
+                }
+                f += 10.0;
+            }
+            let imd = 10.0 * (sb / c).log10();
+            println!("{s:?}: sidebands {imd:.1} dB");
+            assert!(imd < -50.0, "{s:?}: the bass modulates the top end, sidebands {imd:.1} dB");
+        }
+    }
+
+    /// Turning the Gain down while auditioning used to divide the old, louder samples still in the
+    /// delay line by the new Gain: up to +10 dBFS for the length of the latency.
+    #[test]
+    fn audition_gain_drop_does_not_blast() {
+        let fs = 48000.0;
+        let mut l = Limiter::new(fs, 2);
+        let mut p = Params { gain_db: 24.0, audition: true, ..Params::default() };
+        l.set_params(&p);
+        l.reset();
+        let mut peak = 0.0f32;
+        for i in 0..(fs as usize * 2) {
+            if i == fs as usize {
+                p.gain_db = 1.0;
+                l.set_params(&p);
+            }
+            let t = i as f32 / fs;
+            let v = 0.3 * (TAU * 110.0 * t).sin();
+            let y = l.process([v, v], [0.0; MAX_CH])[0];
+            peak = peak.max(y.abs());
+        }
+        println!("audition peak {:.2} dBFS", 20.0 * peak.log10());
+        assert!(peak < 0.5, "audition output peaked at {peak}");
+    }
+
+    /// Whatever the style, the output never goes above the ceiling.
+    #[test]
+    fn ceiling_holds_in_every_style() {
+        let fs = 44100.0;
+        let n = (fs * 2.0) as usize;
+        let mut seed = 99u32;
+        let x: Vec<f32> = (0..n).map(|i| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let t = i as f32 / fs;
+            let kick = if (t * 2.0).fract() < 0.1 { (TAU * 55.0 * t).sin() } else { 0.0 };
+            0.5 * kick + 0.2 * (seed as f32 / u32::MAX as f32 - 0.5)
+        }).collect();
+        for s in Style::ALL {
+            let p = Params { style: s, gain_db: 18.0, out_db: -1.0, ..Params::default() };
+            let y = run(&p, &x, fs);
+            let pk = y.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+            assert!(pk <= 10f32.powf(-1.0 / 20.0) + 1e-4, "{s:?}: peak {pk}");
+        }
     }
 }
