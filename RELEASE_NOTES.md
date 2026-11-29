@@ -1,3 +1,12 @@
+## NyashkLimit 1.2.0
+
+- **No more blurred, fuzzy top end on loud bass.** On a sustained loud bass note only part of the gain reduction went to the smooth stage; the fast stage re-applied the rest on every half cycle of the bass, so the gain shook at twice the bass frequency and everything above (vocal, hats, synths) was modulated by it. Sidebands around a 5 kHz tone over a limited 60 Hz note were only 27 dB down in Modern, 2.5 dB in Aggressive. Now anything that lasts goes to the smooth stage in full: **84-89 dB down in every style**. Transients are still handled by the fast look-ahead stage, so the styles keep their character.
+- **Aggressive** soft-clips only the tips of short peaks; a sustained note no longer runs into the clipper (that was plain distortion). **Dynamic** no longer modulates the sound with its transient detector on bass.
+- **Audition**: turning the Gain down while auditioning could blast up to +10 dBFS for the length of the latency (old, louder samples divided by the new Gain). Fixed.
+- Changing the Style or Look-ahead while playing no longer leaves a few ms without gain reduction.
+- **Styles explained:** hover the description under STYLE for what the style does, when to use it and which knobs tune it. Under LOOKAHEAD / ATTACK / RELEASE you now see the time the style really uses ("uses 42-198 ms"): each style scales your knobs (like Pro-L 2, the Advanced knobs are how you tune a style).
+- New tests: no modulation by a steady bass in any style, the ceiling holds in every style, Audition never blasts on a Gain change. Same CPU use.
+
 ## NyashkLimit 1.1.0
 
 - New design in the style of the new NyashkEQ: flat dark panels instead of pink glass, the Inter font, thin ring knobs, neat buttons. All Nyashk plugins now look like one family.

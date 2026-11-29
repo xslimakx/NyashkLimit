@@ -1099,6 +1099,8 @@ pub fn create(params: Arc<LimitParams>, meters: Arc<Meters>) -> Option<Box<dyn E
                 if let Some(nv) = enum_combo::<StyleParam>(ui, "style", rect(26.0, by + 26.0, 138.0, 22.0), style, style.name()) {
                     set_e(setter, &p.style, nv);
                 }
+                // the whole explanation on hover of the description
+                let _ = ui.allocate_rect(rect(26.0, by + 54.0, 140.0, 44.0), Sense::hover()).on_hover_text(style.details());
                 let about = style.about();
                 // word-wrap to the column under the style box
                 let mut lines: Vec<String> = vec![String::new()];
@@ -1128,6 +1130,24 @@ pub fn create(params: Arc<LimitParams>, meters: Arc<Meters>) -> Option<Box<dyn E
                     knob(ui, setter, &p.attack, "ATTACK", "att", at(kx, ky), 22.0, "Attack of the release stage: shorter lets it take over sooner.", false);
                     kx += 76.0;
                     knob(ui, setter, &p.release, "RELEASE", "rel", at(kx, ky), 22.0, "Release of the release stage: longer = cleaner but more pumping, shorter = louder, more distortion.", false);
+                    // what the style really uses: the knobs are scaled by it
+                    {
+                        let (lm, am, rm, fr, adaptive, lift, clip) = crate::limiter::style_timing(style.style());
+                        let eff = |v: f32| if v < 10.0 { format!("{v:.1} ms") } else { format!("{v:.0} ms") };
+                        let la = p.lookahead.value() * lm;
+                        let at_ = p.attack.value() * am;
+                        let rl = p.release.value() * rm;
+                        let rel_txt = if adaptive { format!("{}-{}", eff(rl * 0.35).trim_end_matches(" ms"), eff(rl * 1.65)) } else { eff(rl) };
+                        let y = by + bh - 9.0;
+                        let col = Color32::from_rgb(120, 130, 145);
+                        painter.text(at(kx - 152.0, y), Align2::CENTER_CENTER, format!("uses {}", eff(la)), mono(8.0), col);
+                        painter.text(at(kx - 76.0, y), Align2::CENTER_CENTER, format!("uses {}", eff(at_)), mono(8.0), col);
+                        painter.text(at(kx, y), Align2::CENTER_CENTER, format!("uses {rel_txt}"), mono(8.0), col);
+                        let extra = if clip > 0.0 { format!(" / clips top {clip:.0} dB") } else if lift > 0.0 { format!(" / lifts hits {lift:.0} dB") } else { String::new() };
+                        let _ = ui
+                            .allocate_rect(rect(kx - 190.0, y - 6.0, 230.0, 12.0), Sense::hover())
+                            .on_hover_text(format!("{} scales your knobs: look-ahead x{lm}, attack x{am}, release x{rm}{}; fast stage releases in {fr:.0} ms{extra}", style.name(), if adaptive { " (adapts 0.35-1.65x to the material)" } else { "" }));
+                    }
                     // channel link group: same size and baseline as the others, separators
                     // centred in the gaps
                     painter.vline(o.x + kx + 38.0, (o.y + by + 14.0)..=(o.y + by + bh - 14.0), Stroke::new(1.0_f32, Color32::from_white_alpha(12)));
